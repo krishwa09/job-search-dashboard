@@ -154,3 +154,23 @@ export interface JobContactsResponse {
   added?: number
   note?: string
 }
+
+export interface BulkImportItem {
+  status: 'imported' | 'duplicate' | 'failed'
+  job_id: number | null
+  title: string
+  company: string
+  location: string
+  source_label: string
+  match_score: number | null
+  match_category: string
+  message: string
+}
+
+export interface BulkImportResult {
+  total: number
+  imported: number
+  duplicates: number
+  failed: number
+  items: BulkImportItem[]
+}

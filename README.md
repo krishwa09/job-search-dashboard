@@ -79,10 +79,16 @@ that is dormant until you supply credentials**: paste an endpoint and key into
 **Settings** and that source goes live on the next discovery run, with a tolerant
 field mapper that handles the differing payload shapes of partner contracts.
 
-**Until then, use "Import by link"** on Discover Jobs — paste any Naukri or
-LinkedIn URL plus the job description text, and it is scored, deduplicated and
-tracked exactly like an automatically discovered job. The source portal is
-detected from the URL.
+**Until then, use "Paste postings"** on Discover Jobs. Open each posting in your
+own browser, copy the page, and paste as many as you like in one go — each block
+starts with its URL, or separate them with a line of `---`. Every posting is
+parsed for title, company, location, salary and experience, then scored,
+deduplicated and tracked exactly like an automatically discovered job. The
+source portal is detected from the URL, so Naukri, LinkedIn, Foundit, Instahyre,
+Indeed, Shine, TimesJobs, Hirist, Cutshort and Wellfound links are all labelled
+correctly.
+
+"Import by link" remains for adding a single posting field by field.
 
 ### Contacts are never fabricated
 

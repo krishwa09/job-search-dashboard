@@ -1,11 +1,113 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
-import { Download, Plus, RadioTower, Sparkles } from 'lucide-react'
+import { ClipboardPaste, Download, Plus, RadioTower, Sparkles } from 'lucide-react'
 import { api, downloadExport } from '../api/client'
-import type { DiscoveryRun } from '../api/types'
+import type { BulkImportResult, DiscoveryRun } from '../api/types'
 import { JobBoard } from '../components/JobBoard'
 import { Callout, Modal, PageHeader, Spinner } from '../components/ui'
+
+function BulkImportModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const qc = useQueryClient()
+  const [text, setText] = useState('')
+  const [result, setResult] = useState<BulkImportResult | null>(null)
+
+  const run = useMutation({
+    mutationFn: () => api.importBulk(text),
+    onSuccess: (res) => {
+      setResult(res)
+      if (res.imported > 0) {
+        qc.invalidateQueries({ queryKey: ['jobs'] })
+        qc.invalidateQueries({ queryKey: ['dashboard'] })
+      }
+    },
+  })
+
+  const close = () => { setText(''); setResult(null); run.reset(); onClose() }
+  const blocks = text.split(/\n\s*(?=https?:\/\/)|\n-{3,}\n/).filter((b) => b.trim()).length
+
+  return (
+    <Modal
+      open={open}
+      onClose={close}
+      wide
+      title="Paste postings from Naukri, LinkedIn, Foundit or Instahyre"
+      footer={
+        <>
+          <button className="btn-ghost" onClick={close}>{result ? 'Done' : 'Cancel'}</button>
+          <button className="btn-primary" disabled={run.isPending || !text.trim()}
+                  onClick={() => run.mutate()}>
+            {run.isPending && <Spinner />}
+            {blocks > 1 ? `Import ${blocks} postings` : 'Import & score'}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <Callout tone="info">
+          These four portals publish no open job-search API, so they cannot be fetched
+          automatically. Open each posting, select the page and copy it, then paste them all
+          here — one after another. Each posting is parsed, scored against your resume,
+          deduplicated and tracked exactly like a discovered job.
+        </Callout>
+        <div>
+          <label className="label">Pasted postings</label>
+          <textarea
+            className="input min-h-[260px] font-mono text-xs"
+            placeholder={'https://www.naukri.com/job-listings-…\nSenior SDET - Automation\nAcme Technologies\nBengaluru, Karnataka\n5-8 Yrs\nJob description…\n\nhttps://www.linkedin.com/jobs/view/…\nStaff QA Engineer at Globex Corp\nHyderabad, India\nAbout the job…'}
+            value={text}
+            onChange={(e) => { setText(e.target.value); setResult(null) }}
+          />
+          <p className="mt-1 text-xs text-ink-faint">
+            Start each posting with its URL on its own line, or separate them with a line of
+            <span className="font-mono"> --- </span>. The source portal is detected from the link.
+            {blocks > 0 && <strong> {blocks} posting{blocks === 1 ? '' : 's'} detected.</strong>}
+          </p>
+        </div>
+
+        {run.isError && (
+          <Callout tone="warning">{(run.error as Error)?.message || 'Import failed.'}</Callout>
+        )}
+
+        {result && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap gap-3 text-sm">
+              <span className="font-semibold text-ink">{result.imported} imported</span>
+              {result.duplicates > 0 && <span className="text-ink-muted">{result.duplicates} already saved</span>}
+              {result.failed > 0 && <span className="text-ink-muted">{result.failed} could not be read</span>}
+            </div>
+            <div className="max-h-56 space-y-1 overflow-y-auto">
+              {result.items.map((item, i) => (
+                <div key={i} className="flex items-start gap-2 rounded-md border border-line px-2 py-1.5 text-xs">
+                  <span className={
+                    item.status === 'imported' ? 'font-semibold text-brand-600'
+                      : item.status === 'duplicate' ? 'text-ink-muted' : 'text-rose-600'
+                  }>
+                    {item.status === 'imported' ? '✓' : item.status === 'duplicate' ? '=' : '!'}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-ink">
+                      {item.title || '(no title found)'}
+                      {item.company && <span className="font-normal text-ink-muted"> · {item.company}</span>}
+                    </div>
+                    {item.status === 'imported' ? (
+                      <div className="text-ink-faint">
+                        {item.source_label}
+                        {item.match_score != null && ` · ${item.match_score.toFixed(1)} ${item.match_category}`}
+                      </div>
+                    ) : (
+                      <div className="text-ink-faint">{item.message}</div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  )
+}
 
 function ImportJobModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const qc = useQueryClient()
@@ -195,6 +297,7 @@ export default function DiscoverJobs() {
   const [params] = useSearchParams()
   const [discoverOpen, setDiscoverOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [bulkOpen, setBulkOpen] = useState(false)
 
   return (
     <div>
@@ -205,6 +308,9 @@ export default function DiscoverJobs() {
           <>
             <button className="btn-ghost" onClick={() => downloadExport(api.exportUrl('jobs', 'csv'), 'jobs.csv')}>
               <Download className="h-4 w-4" /> Export CSV
+            </button>
+            <button className="btn-ghost" onClick={() => setBulkOpen(true)}>
+              <ClipboardPaste className="h-4 w-4" /> Paste postings
             </button>
             <button className="btn-ghost" onClick={() => setImportOpen(true)}>
               <Plus className="h-4 w-4" /> Import by link
@@ -234,6 +340,7 @@ export default function DiscoverJobs() {
       />
       <DiscoverModal open={discoverOpen} onClose={() => setDiscoverOpen(false)} />
       <ImportJobModal open={importOpen} onClose={() => setImportOpen(false)} />
+      <BulkImportModal open={bulkOpen} onClose={() => setBulkOpen(false)} />
     </div>
   )
 }

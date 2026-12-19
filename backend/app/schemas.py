@@ -323,6 +323,30 @@ class JobImportIn(BaseModel):
     posted_at: datetime | None = None
 
 
+class BulkImportIn(BaseModel):
+    text: str
+
+
+class BulkImportItem(BaseModel):
+    status: Literal["imported", "duplicate", "failed"]
+    job_id: int | None = None
+    title: str = ""
+    company: str = ""
+    location: str = ""
+    source_label: str = ""
+    match_score: float | None = None
+    match_category: str = ""
+    message: str = ""
+
+
+class BulkImportOut(BaseModel):
+    total: int
+    imported: int
+    duplicates: int
+    failed: int
+    items: list[BulkImportItem]
+
+
 class JobPatch(BaseModel):
     is_hidden: bool | None = None
     company_domain: str | None = None

@@ -13,6 +13,9 @@ from ..database import get_db
 from ..deps import get_current_user, get_profile
 from ..models import Application, DiscoveryRun, Job, Profile, User, utcnow
 from ..schemas import (
+    BulkImportIn,
+    BulkImportItem,
+    BulkImportOut,
     DiscoverIn,
     DiscoveryRunOut,
     JobImportIn,
@@ -21,7 +24,7 @@ from ..schemas import (
     JobPatch,
 )
 from ..serializers import job_to_out
-from ..services import dedupe, discovery, matching
+from ..services import dedupe, discovery, jd_paste, matching
 from ..services.discovery import summarize_description
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -258,6 +261,183 @@ def discovery_runs(
     return [DiscoveryRunOut.model_validate(r) for r in rows]
 
 
+SOURCE_MAP = {
+    "naukri.com": ("naukri", "Naukri"),
+    "linkedin.com": ("linkedin", "LinkedIn Jobs"),
+    "foundit.in": ("foundit", "Foundit (Monster)"),
+    "monsterindia.com": ("foundit", "Foundit (Monster)"),
+    "instahyre.com": ("instahyre", "Instahyre"),
+    "indeed.com": ("indeed", "Indeed"),
+    "indeed.co.in": ("indeed", "Indeed"),
+    "shine.com": ("shine", "Shine"),
+    "timesjobs.com": ("timesjobs", "TimesJobs"),
+    "glassdoor.co.in": ("glassdoor", "Glassdoor"),
+    "cutshort.io": ("cutshort", "Cutshort"),
+    "hirist.tech": ("hirist", "Hirist"),
+    "hirist.com": ("hirist", "Hirist"),
+    "wellfound.com": ("wellfound", "Wellfound"),
+}
+
+
+def detect_source(url: str, fallback_label: str = "Imported") -> tuple[str, str]:
+    """Work out which portal a pasted link came from."""
+    host = ""
+    m = re.search(r"https?://(?:www\.)?([^/]+)", url or "")
+    if m:
+        host = m.group(1).lower()
+    for domain, (key, nice) in SOURCE_MAP.items():
+        if host.endswith(domain):
+            return key, nice
+    return "manual", fallback_label or "Imported"
+
+
+def build_imported_job(
+    db: Session,
+    user: User,
+    profile: Profile,
+    *,
+    url: str,
+    title: str,
+    company: str,
+    location: str,
+    description: str,
+    salary_text: str = "",
+    source_label: str = "Imported",
+    posted_at=None,
+) -> Job:
+    """Create, score and persist a hand-imported posting. Raises on conflict."""
+    if not (title or "").strip():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A job title is required")
+
+    source, label = detect_source(url, source_label)
+    fingerprint = dedupe.fingerprint(company, title, location)
+    existing = db.execute(
+        select(Job).where(Job.user_id == user.id, Job.fingerprint == fingerprint)
+    ).scalars().first()
+    if existing is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"That job is already saved (id {existing.id}) from "
+            f"{existing.source_label or existing.source}.",
+        )
+
+    exp_min, exp_max, exp_text = matching.parse_experience_requirement(description)
+    sal_min, sal_max, sal_text = matching.parse_salary_from_text(
+        f"{salary_text} {description[:3000]}"
+    )
+
+    job = Job(
+        user_id=user.id,
+        source=source,
+        source_label=label,
+        external_id="",
+        title=title.strip()[:500],
+        company=(company.strip() or "Not stated")[:500],
+        location=location.strip()[:500],
+        is_remote=bool(re.search(r"\bremote\b", f"{location} {description[:1500]}", re.I)),
+        description=description or "",
+        description_summary=summarize_description(description or ""),
+        skills=matching.required_skills(title, description or ""),
+        salary_min=sal_min,
+        salary_max=sal_max,
+        salary_currency="INR" if sal_min else "",
+        salary_text=(salary_text or sal_text)[:250],
+        experience_min=exp_min,
+        experience_max=exp_max,
+        experience_text=exp_text[:120],
+        url=url,
+        apply_url=url,
+        posted_at=posted_at or utcnow(),
+        fingerprint=fingerprint,
+        link_status="unchecked",
+        raw={"imported": True},
+    )
+    matching.apply_score(job, profile, db=db, use_ai=False)
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+@router.post("/import-bulk", response_model=BulkImportOut)
+def import_bulk(
+    payload: BulkImportIn,
+    user: User = Depends(get_current_user),
+    profile: Profile = Depends(get_profile),
+    db: Session = Depends(get_db),
+) -> BulkImportOut:
+    """Import many postings from one paste.
+
+    Naukri, LinkedIn, Foundit and Instahyre publish no open job-search API, so
+    this is the supported route for them: open each posting yourself, copy the
+    page, and paste the lot here. Each block is parsed, scored, deduplicated
+    and tracked exactly like a job found by a provider.
+    """
+    blocks = jd_paste.parse(payload.text or "")
+    if not blocks:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Nothing to import. Paste each posting starting with its URL on its own "
+            "line, or separate postings with a line of ---.",
+        )
+
+    results: list[BulkImportItem] = []
+    imported = skipped = failed = 0
+    for parsed in blocks:
+        source, label = detect_source(parsed["url"])
+        preview = parsed["title"] or parsed["url"] or "(untitled block)"
+        if not parsed["title"]:
+            failed += 1
+            results.append(BulkImportItem(
+                status="failed", title=preview, company=parsed["company"],
+                source_label=label,
+                message="Could not find a job title in this block. Add a 'Role:' line.",
+            ))
+            continue
+        try:
+            job = build_imported_job(
+                db, user, profile,
+                url=parsed["url"], title=parsed["title"], company=parsed["company"],
+                location=parsed["location"], description=parsed["description"],
+                salary_text=parsed["salary_text"],
+            )
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_409_CONFLICT:
+                skipped += 1
+                results.append(BulkImportItem(
+                    status="duplicate", title=parsed["title"], company=parsed["company"],
+                    source_label=label, message=str(exc.detail),
+                ))
+            else:
+                failed += 1
+                results.append(BulkImportItem(
+                    status="failed", title=parsed["title"], company=parsed["company"],
+                    source_label=label, message=str(exc.detail),
+                ))
+            continue
+        except Exception as exc:  # pragma: no cover - defensive
+            db.rollback()
+            failed += 1
+            results.append(BulkImportItem(
+                status="failed", title=parsed["title"], company=parsed["company"],
+                source_label=label, message=f"Could not import: {exc}",
+            ))
+            continue
+
+        imported += 1
+        results.append(BulkImportItem(
+            status="imported", job_id=job.id, title=job.title, company=job.company,
+            location=job.location, source_label=job.source_label,
+            match_score=job.match_score, match_category=job.match_category,
+            message="",
+        ))
+
+    return BulkImportOut(
+        imported=imported, duplicates=skipped, failed=failed,
+        total=len(blocks), items=results,
+    )
+
+
 @router.post("/import", response_model=JobOut, status_code=status.HTTP_201_CREATED)
 def import_job(
     payload: JobImportIn,
@@ -270,73 +450,17 @@ def import_job(
     Paste the URL and the job description text; it is then scored, deduplicated
     and tracked exactly like a job found by a provider.
     """
-    if not payload.title.strip():
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A job title is required")
-
-    host = ""
-    m = re.search(r"https?://(?:www\.)?([^/]+)", payload.url or "")
-    if m:
-        host = m.group(1).lower()
-    source_map = {
-        "naukri.com": ("naukri", "Naukri"),
-        "linkedin.com": ("linkedin", "LinkedIn Jobs"),
-        "foundit.in": ("foundit", "Foundit (Monster)"),
-        "monsterindia.com": ("foundit", "Foundit (Monster)"),
-        "instahyre.com": ("instahyre", "Instahyre"),
-        "indeed.com": ("indeed", "Indeed"),
-        "indeed.co.in": ("indeed", "Indeed"),
-    }
-    source, label = "manual", payload.source_label or "Imported"
-    for domain, (key, nice) in source_map.items():
-        if host.endswith(domain):
-            source, label = key, nice
-            break
-
-    fingerprint = dedupe.fingerprint(payload.company, payload.title, payload.location)
-    existing = db.execute(
-        select(Job).where(Job.user_id == user.id, Job.fingerprint == fingerprint)
-    ).scalars().first()
-    if existing is not None:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"That job is already saved (id {existing.id}) from {existing.source_label or existing.source}.",
-        )
-
-    exp_min, exp_max, exp_text = matching.parse_experience_requirement(payload.description)
-    sal_min, sal_max, sal_text = matching.parse_salary_from_text(
-        f"{payload.salary_text} {payload.description[:3000]}"
-    )
-
-    job = Job(
-        user_id=user.id,
-        source=source,
-        source_label=label,
-        external_id="",
-        title=payload.title.strip()[:500],
-        company=(payload.company.strip() or "Not stated")[:500],
-        location=payload.location.strip()[:500],
-        is_remote=bool(re.search(r"\bremote\b", f"{payload.location} {payload.description[:1500]}", re.I)),
-        description=payload.description or "",
-        description_summary=summarize_description(payload.description or ""),
-        skills=matching.required_skills(payload.title, payload.description or ""),
-        salary_min=sal_min,
-        salary_max=sal_max,
-        salary_currency="INR" if sal_min else "",
-        salary_text=(payload.salary_text or sal_text)[:250],
-        experience_min=exp_min,
-        experience_max=exp_max,
-        experience_text=exp_text[:120],
+    job = build_imported_job(
+        db, user, profile,
         url=payload.url,
-        apply_url=payload.url,
-        posted_at=payload.posted_at or utcnow(),
-        fingerprint=fingerprint,
-        link_status="unchecked",
-        raw={"imported": True},
+        title=payload.title,
+        company=payload.company,
+        location=payload.location,
+        description=payload.description or "",
+        salary_text=payload.salary_text or "",
+        source_label=payload.source_label,
+        posted_at=payload.posted_at,
     )
-    matching.apply_score(job, profile, db=db, use_ai=False)
-    db.add(job)
-    db.commit()
-    db.refresh(job)
     return job_to_out(job, contacts=[])
 
 

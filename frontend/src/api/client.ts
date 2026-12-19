@@ -2,6 +2,7 @@ import type {
   AppSettings, Contact, Dashboard, DiscoveryRun, Job, JobContactsResponse,
   JobList, Profile, Resume, ResumeUploadResult, StatusOption, User,
   ApplicationEvent,
+  BulkImportResult,
 } from './types'
 
 const TOKEN_KEY = 'jobportal.token'
@@ -128,6 +129,11 @@ export const api = {
     limit_per_provider?: number; score_with_ai?: boolean
   }) => request<DiscoveryRun>('/api/jobs/discover', { method: 'POST', body: JSON.stringify(body) }),
   discoveryRuns: () => request<DiscoveryRun[]>('/api/jobs/runs'),
+  importBulk: (text: string) =>
+    request<BulkImportResult>('/api/jobs/import-bulk', {
+      method: 'POST', body: JSON.stringify({ text }),
+    }),
+
   importJob: (body: {
     url: string; title: string; company: string; location?: string
     description?: string; source_label?: string; salary_text?: string
