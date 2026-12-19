@@ -1,0 +1,14 @@
+# Python
+backend/.venv/
+__pycache__/
+*.py[cod]
+
+# Local data — your resume files and database live here
+backend/data/
+backend/.env
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+.DS_Store
