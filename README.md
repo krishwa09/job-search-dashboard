@@ -109,6 +109,40 @@ With none connected, every job still offers three ready-made LinkedIn searches
 
 ---
 
+## Getting India-only results
+
+Discovery keeps only what you can actually take. The filter runs as jobs are
+ingested, so anything outside it is never saved, and the run report says how
+many postings were dropped and why.
+
+| Policy | Keeps |
+|---|---|
+| `india_or_open_remote` **(default)** | Jobs in India, plus remote roles not restricted to another country |
+| `india_only` | Only a location in India |
+| `india_or_any_remote` | India, plus any remote role |
+| `off` | Everything, worldwide |
+
+Set it on **Settings → Where you want to work**, or as `JOB_LOCATION_POLICY` in
+`backend/.env`.
+
+### This filter cannot invent coverage
+
+The three sources that work without a key — Remotive, Arbeitnow and Jobicy —
+are remote-first boards aimed at the US and EU. On a representative run they
+returned 97 postings, of which **91 were outside India**.
+
+For real Indian listings you need the two free keys, and they are the whole
+difference:
+
+1. **Adzuna** — https://developer.adzuna.com/ — free, instant. Paste the app ID
+   and app key into Settings and keep `ADZUNA_COUNTRY=in`.
+2. **Jooble** — https://jooble.org/api/about — free key by email. Aggregates
+   Indian portals, including a large share of Naukri-originated listings.
+
+Until those are in, **Import by link** on Discover Jobs is the dependable path:
+paste a Naukri or LinkedIn URL with the description text and it is scored,
+deduplicated and tracked like any discovered job.
+
 ## How job matching works
 
 Each job is scored out of 100 against **the full job description**, never the

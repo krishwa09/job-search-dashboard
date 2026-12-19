@@ -7,7 +7,29 @@ import { api, downloadExport } from '../api/client'
 import { CardSection } from '../components/charts'
 import { Callout, PageHeader, Spinner } from '../components/ui'
 
-const GROUPS: { title: string; blurb: string; keys: { key: string; label: string; help?: string }[] }[] = [
+const LOCATION_POLICIES = [
+  { value: 'india_or_open_remote', label: 'India + remote open to India (recommended)' },
+  { value: 'india_only', label: 'Strictly India locations only' },
+  { value: 'india_or_any_remote', label: 'India + any remote role' },
+  { value: 'off', label: 'Off — keep jobs worldwide' },
+]
+
+const GROUPS: {
+  title: string; blurb: string
+  keys: { key: string; label: string; help?: string; options?: { value: string; label: string }[] }[]
+}[] = [
+  {
+    title: 'Where you want to work',
+    blurb: 'Applied as jobs are discovered. Anything outside the filter is never saved, and the discovery report says how many were dropped and why.',
+    keys: [
+      {
+        key: 'JOB_LOCATION_POLICY',
+        label: 'Location filter',
+        options: LOCATION_POLICIES,
+        help: 'The free remote boards are worldwide, so without this your list fills with US and EU roles.',
+      },
+    ],
+  },
   {
     title: 'AI (resume parsing & match rationale)',
     blurb: 'Optional. Without a key the app uses its built-in extractor and rule-based matcher — everything still works.',
@@ -125,16 +147,29 @@ export default function Settings() {
           {GROUPS.map((group) => (
             <CardSection key={group.title} title={group.title} subtitle={group.blurb}>
               <div className="grid gap-3 sm:grid-cols-2">
-                {group.keys.map(({ key, label, help }) => (
-                  <div key={key}>
+                {group.keys.map(({ key, label, help, options }) => (
+                  <div key={key} className={options ? 'sm:col-span-2' : undefined}>
                     <label className="label" htmlFor={key}>{label}</label>
-                    <input
-                      id={key}
-                      className="input font-mono text-xs"
-                      value={values[key] ?? ''}
-                      placeholder={data.secrets_set[key] ? 'Saved' : 'Not set'}
-                      onChange={(e) => setValues({ ...values, [key]: e.target.value })}
-                    />
+                    {options ? (
+                      <select
+                        id={key}
+                        className="input"
+                        value={values[key] || options[0].value}
+                        onChange={(e) => setValues({ ...values, [key]: e.target.value })}
+                      >
+                        {options.map((o) => (
+                          <option key={o.value} value={o.value}>{o.label}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        id={key}
+                        className="input font-mono text-xs"
+                        value={values[key] ?? ''}
+                        placeholder={data.secrets_set[key] ? 'Saved' : 'Not set'}
+                        onChange={(e) => setValues({ ...values, [key]: e.target.value })}
+                      />
+                    )}
                     {help && <p className="mt-1 text-xs text-ink-faint">{help}</p>}
                   </div>
                 ))}

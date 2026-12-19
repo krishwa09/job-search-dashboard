@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..models import DiscoveryRun, Job, Profile, User, utcnow
 from ..providers import registry
 from ..providers.base import ProviderError, RawJob, SearchQuery
-from . import dedupe, matching
+from . import dedupe, geo, matching, settings_store
 from .skills import extract_skills
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,12 @@ def summarize_description(text: str, limit: int = 420) -> str:
     return cut.rsplit(" ", 1)[0].strip() + "…"
 
 
+def location_policy(db: Session) -> str:
+    """Which country filter discovery applies. Settings page overrides .env."""
+    value = (settings_store.get(db, "JOB_LOCATION_POLICY") or geo.DEFAULT_POLICY).strip()
+    return value if value in geo.POLICIES or value == "off" else geo.DEFAULT_POLICY
+
+
 def build_query(profile: Profile, max_days_old: int = 30, limit_per_provider: int = 50) -> SearchQuery:
     keywords: list[str] = []
     for value in (profile.target_roles or []) + (profile.search_keywords or []):
@@ -62,6 +68,8 @@ def build_query(profile: Profile, max_days_old: int = 30, limit_per_provider: in
     locations = [l for l in (profile.preferred_locations or []) if (l or "").strip()]
     if not locations and profile.location:
         locations = [profile.location]
+    if not locations:
+        locations = ["India"]
 
     return SearchQuery(
         keywords=keywords[:6],
@@ -171,8 +179,9 @@ def run_discovery(
 
     query = build_query(profile, max_days_old=max_days_old, limit_per_provider=limit_per_provider)
     keys = provider_keys if provider_keys is not None else registry.enabled_keys(db)
+    policy = location_policy(db)
     report: list[dict] = []
-    fetched = inserted = duplicates = 0
+    fetched = inserted = duplicates = filtered_out = 0
 
     for key in keys:
         provider = registry.get(key)
@@ -181,7 +190,8 @@ def run_discovery(
             continue
 
         entry = {"provider": key, "label": provider.label, "status": "ok",
-                 "message": "", "fetched": 0, "added": 0, "duplicates": 0}
+                 "message": "", "fetched": 0, "added": 0, "duplicates": 0,
+                 "filtered_out": 0}
         try:
             results = provider.search(query, db)
         except ProviderError as exc:
@@ -200,6 +210,20 @@ def run_discovery(
         for raw in results:
             if not raw.title:
                 continue
+
+            if policy != "off":
+                keep, reason = geo.classify(
+                    raw.location, raw.description, raw.is_remote, policy=policy
+                )
+                if not keep:
+                    filtered_out += 1
+                    entry["filtered_out"] += 1
+                    if len(entry.setdefault("filtered_examples", [])) < 3:
+                        entry["filtered_examples"].append(
+                            f"{raw.title} — {raw.location or 'no location'} ({reason})"
+                        )
+                    continue
+
             _enrich(raw)
             fp = dedupe.fingerprint(raw.company, raw.title, raw.location)
 
@@ -251,6 +275,11 @@ def run_discovery(
             inserted += 1
             entry["added"] += 1
 
+        if entry["filtered_out"] and not entry["message"]:
+            entry["message"] = (
+                f"{entry['filtered_out']} of {entry['fetched']} postings were outside India "
+                f"and were not saved."
+            )
         report.append(entry)
 
     run.status = "completed"
@@ -259,6 +288,8 @@ def run_discovery(
     run.inserted = inserted
     run.duplicates = duplicates
     run.provider_report = report
+    if policy != "off" and filtered_out:
+        log.info("Location filter (%s) dropped %d postings outside India", policy, filtered_out)
     db.commit()
     db.refresh(run)
     return run

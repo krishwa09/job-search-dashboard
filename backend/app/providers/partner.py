@@ -94,6 +94,13 @@ class PartnerProvider(JobProvider):
     requires_credentials = True
     base_url_key = ""
     api_key_key = ""
+
+    @property
+    def credential_keys(self) -> list[str]:  # type: ignore[override]
+        """Declared dynamically so `configured()` stays false until BOTH the
+        endpoint and the key for this contract are present."""
+        return [k for k in (self.base_url_key, self.api_key_key) if k]
+
     auth_header = "Authorization"
     auth_scheme = "Bearer"
     query_param_map: dict[str, str] = {"keywords": "q", "location": "location", "limit": "limit"}
@@ -253,8 +260,3 @@ class LinkedInProvider(PartnerProvider):
         "linkedin.com breaches their User Agreement. Use the LinkedIn search links this "
         "app builds for you, or import a specific posting by URL from Discover Jobs."
     )
-
-    def status(self, db: Session) -> dict:
-        data = super().status(db)
-        data["credential_keys"] = ["LINKEDIN_API_BASE", "LINKEDIN_ACCESS_TOKEN"]
-        return data

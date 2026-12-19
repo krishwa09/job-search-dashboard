@@ -73,6 +73,7 @@ settings = get_settings()
 # Keys that may be supplied either via env or via the Settings page.
 # (env value acts as the default; a DB value overrides it)
 PROVIDER_KEYS = [
+    "JOB_LOCATION_POLICY",
     "ADZUNA_APP_ID",
     "ADZUNA_APP_KEY",
     "ADZUNA_COUNTRY",
